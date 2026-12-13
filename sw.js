@@ -1,4 +1,4 @@
-const CACHE = "mend-v1";
+const CACHE = "mend-v2";
 const ASSETS = ["./", "./index.html", "./app.js", "./i18n.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS))); self.skipWaiting(); });
 self.addEventListener("activate", (e) => {

@@ -108,6 +108,7 @@ textarea{resize:vertical;min-height:84px;line-height:1.45}
 .sheet{background:var(--bg);width:100%;max-width:560px;max-height:96vh;overflow-y:auto;border-radius:26px 26px 0 0;padding:10px 18px calc(28px + env(safe-area-inset-bottom));animation:up .22s ease-out;-webkit-overflow-scrolling:touch}
 .sheet.full{height:96vh}
 @keyframes up{from{transform:translateY(40px);opacity:.6}}@keyframes fade{from{opacity:0}}
+.sheet.still,.sheetwrap.still{animation:none}
 @media (prefers-reduced-motion:reduce){.sheet,.sheetwrap{animation:none}}
 .grab{width:40px;height:5px;border-radius:3px;background:var(--line);margin:0 auto 10px}
 .shead{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;position:sticky;top:-10px;background:var(--bg);padding:8px 0;z-index:3}

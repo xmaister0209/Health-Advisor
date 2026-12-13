@@ -40,6 +40,25 @@ function painColor(v) {
   const h = Math.round(152 - v * 14.8), s = 62, l = v >= 7 ? 47 : 44;
   return `hsl(${h} ${s}% ${l}%)`;
 }
+/* entries: kind "symptom" has sx {id: 0-10}; anything else (all older entries) is a pain entry */
+const isSx = (e) => e.kind === "symptom";
+const sxMax = (e) => { const v = Object.values(e.sx || {}); return v.length ? Math.max(...v) : null; };
+const lvl = (e) => (isSx(e) ? sxMax(e) : e.pain);
+const SXG = { general: ["fatigue", "fever", "chills", "appetite"], head: ["headache", "dizzy", "vertigo", "faint", "fainted", "blurred", "tinnitus", "brainfog"],
+  heart: ["palpitations", "breathless", "cough"], gut: ["nausea", "vomiting", "heartburn", "bloating", "diarrhea", "constipation", "blood"],
+  mind: ["anxiety", "lowmood", "stress", "insomnia"], skin: ["itch", "rash"], nerves: ["weak", "speech"] };
+const sxText = (e, withVal) => Object.entries(e.sx || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => (withVal ? `${L("x", k)} ${v}` : L("x", k))).join(", ");
+/* the level list used for trends and stats: pain if the issue has pain entries, otherwise symptom levels */
+function levels(list) {
+  const pain = list.filter((e) => !isSx(e) && e.pain != null);
+  const base = pain.length ? pain : list.filter((e) => isSx(e) && sxMax(e) != null);
+  return base.map((e) => ({ at: e.at, v: lvl(e) })).sort((a, b) => (a.at < b.at ? -1 : 1));
+}
+const painPts = (list, byCase) => list.filter((e) => !isSx(e) && e.pain != null).map((e) => ({ at: e.at, v: e.pain, g: byCase ? e.caseId || "_" : "_" }));
+const sxPts = (list) => list.filter(isSx).flatMap((e) => Object.entries(e.sx || {}).map(([k, v]) => ({ at: e.at, v, g: k })));
+const caseName = (g) => (g === "_" ? t("general") : (caseById(g) || {}).name || t("general"));
+const sxName = (g) => L("x", g);
+
 function painLabel(v) {
   if (v === null || v === undefined) return "";
   return t(v === 0 ? "pain0" : v <= 3 ? "pain1" : v <= 6 ? "pain2" : v <= 9 ? "pain3" : "pain4");
@@ -155,9 +174,9 @@ const caseById = (id) => S.cases.find((c) => c.id === id);
 const entriesOf = (caseId) => S.entries.filter((e) => (caseId === "all" ? true : (e.caseId || null) === caseId));
 const sorted = (list) => list.slice().sort((a, b) => (a.at < b.at ? 1 : -1));
 function trendOf(list) {
-  const a = list.slice().sort((x, y) => (x.at < y.at ? -1 : 1)).filter((e) => e.pain !== null && e.pain !== undefined);
+  const a = levels(list);
   if (a.length < 3) return "new";
-  const last = avg(a.slice(-3).map((e) => e.pain)), prev = avg(a.slice(-6, -3).map((e) => e.pain)) ?? avg(a.slice(0, 3).map((e) => e.pain));
+  const last = avg(a.slice(-3).map((e) => e.v)), prev = avg(a.slice(-6, -3).map((e) => e.v)) ?? avg(a.slice(0, 3).map((e) => e.v));
   if (last - prev <= -1) return "better";
   if (last - prev >= 1) return "worse";
   return "same";
@@ -170,12 +189,14 @@ function countBy(list, field) {
 function entryTitle(e) {
   const c = e.caseId && caseById(e.caseId);
   if (c) return c.name;
+  if (isSx(e)) { const n = Object.keys(e.sx || {}); return n.slice(0, 2).map((k) => L("x", k)).join(", ") + (n.length > 2 ? ` +${n.length - 2}` : ""); }
   if (e.areas && e.areas.length) return regionLabel(e.areas[0]) + (e.areas.length > 1 ? ` +${e.areas.length - 1}` : "");
   if (e.organs && e.organs.length) return L("o", e.organs[0]);
   return t("general");
 }
 function entrySub(e) {
   const bits = [];
+  if (isSx(e)) { bits.push(sxText(e, true)); if (e.note) bits.push(e.note); return bits.join(" · "); }
   if (e.caseId && e.areas && e.areas.length) bits.push(e.areas.map(regionLabel).join(", "));
   if (e.organs && e.organs.length && e.caseId) bits.push(e.organs.map((o) => L("o", o)).join(", "));
   if (e.q && e.q.length) bits.push(e.q.map((x) => L("q", x).toLowerCase()).join(", "));
@@ -185,37 +206,37 @@ function entrySub(e) {
 
 /* ---------------- charts ---------------- */
 const SERIES = ["#4C57D6", "#D9822B", "#1F9D72", "#C2378A", "#0E8AA0", "#7A5AF8"];
-function lineChart(list, w = 340, h = 150) {
-  const a = list.filter((e) => e.pain !== null && e.pain !== undefined).sort((x, y) => (x.at < y.at ? -1 : 1));
+/* pts: [{at, v, g}] where g groups points into separate lines; nameOf(g) gives the legend label */
+function lineChart(pts, w = 340, h = 150, nameOf) {
+  const a = pts.filter((p) => p.v != null).sort((x, y) => (x.at < y.at ? -1 : 1));
   if (!a.length) return "";
-  // one line per tracked issue, so two different problems are never joined into one zigzag
-  const groups = {}; a.forEach((e) => (groups[e.caseId || "_"] = groups[e.caseId || "_"] || []).push(e));
+  const groups = {}; a.forEach((q) => (groups[q.g] = groups[q.g] || []).push(q));
   const keys = Object.keys(groups); const multi = keys.length > 1;
   const p = { l: 26, r: 10, t: 10, b: 22 };
   const t0 = new Date(a[0].at).getTime(), t1 = new Date(a[a.length - 1].at).getTime();
   const span = Math.max(t1 - t0, 864e5);
-  const X = (e) => (a.length === 1 ? (w + p.l - p.r) / 2 : p.l + ((new Date(e.at).getTime() - t0) / span) * (w - p.l - p.r));
+  const X = (q) => (a.length === 1 ? (w + p.l - p.r) / 2 : p.l + ((new Date(q.at).getTime() - t0) / span) * (w - p.l - p.r));
   const Y = (v) => p.t + (1 - v / 10) * (h - p.t - p.b);
   const grid = [0, 5, 10].map((v) => `<line x1="${p.l}" x2="${w - p.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity=".12"/><text x="${p.l - 8}" y="${Y(v) + 4}" font-size="10" text-anchor="end" fill="currentColor" fill-opacity=".5">${v}</text>`).join("");
   const labels = `<text x="${p.l}" y="${h - 4}" font-size="10" fill="currentColor" fill-opacity=".55">${esc(fmtDate(a[0].at))}</text><text x="${w - p.r}" y="${h - 4}" font-size="10" text-anchor="end" fill="currentColor" fill-opacity=".55">${esc(fmtDate(a[a.length - 1].at))}</text>`;
   let body = "";
   keys.forEach((k, gi) => {
     const g = groups[k], col = SERIES[gi % SERIES.length];
-    const pts = g.map((e) => [X(e), Y(e.pain), e.pain]);
-    const line = pts.map((q, i) => `${i ? "L" : "M"}${q[0].toFixed(1)},${q[1].toFixed(1)}`).join("");
-    if (!multi) body += `<path d="${line}L${pts[pts.length - 1][0].toFixed(1)},${Y(0)}L${pts[0][0].toFixed(1)},${Y(0)}Z" fill="${col}" fill-opacity=".1"/>`;
+    const xy = g.map((q) => [X(q), Y(q.v), q.v]);
+    const line = xy.map((q, i) => `${i ? "L" : "M"}${q[0].toFixed(1)},${q[1].toFixed(1)}`).join("");
+    if (!multi) body += `<path d="${line}L${xy[xy.length - 1][0].toFixed(1)},${Y(0)}L${xy[0][0].toFixed(1)},${Y(0)}Z" fill="${col}" fill-opacity=".1"/>`;
     body += `<path d="${line}" fill="none" stroke="${col}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
-    body += pts.map((q) => `<circle cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="${multi ? 3.5 : 4}" fill="${multi ? col : painColor(q[2])}" stroke="var(--card,#fff)" stroke-width="1.5"/>`).join("");
+    body += xy.map((q) => `<circle cx="${q[0].toFixed(1)}" cy="${q[1].toFixed(1)}" r="${multi ? 3.5 : 4}" fill="${multi ? col : painColor(q[2])}" stroke="var(--card,#fff)" stroke-width="1.5"/>`).join("");
   });
-  const legend = multi ? `<div style="display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:12.5px;font-weight:650">${keys.map((k, gi) => `<span style="display:flex;align-items:center;gap:6px"><i style="width:10px;height:10px;border-radius:50%;background:${SERIES[gi % SERIES.length]}"></i>${esc(k === "_" ? t("general") : (caseById(k) || {}).name || t("general"))}</span>`).join("")}</div>` : "";
-  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(t("painOverTime"))}">${grid}${body}${labels}</svg>${legend}`;
+  const legend = multi ? `<div style="display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:12.5px;font-weight:650">${keys.map((k, gi) => `<span style="display:flex;align-items:center;gap:6px"><i style="width:10px;height:10px;border-radius:50%;background:${SERIES[gi % SERIES.length]}"></i>${esc(nameOf ? nameOf(k) : k)}</span>`).join("")}</div>` : "";
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img">${grid}${body}${labels}</svg>${legend}`;
 }
 function spark(list) {
-  const a = list.filter((e) => e.pain != null).sort((x, y) => (x.at < y.at ? -1 : 1)).slice(-12);
+  const a = levels(list).slice(-12);
   if (a.length < 2) return "";
   const w = 84, h = 36, X = (i) => 3 + (i / (a.length - 1)) * (w - 6), Y = (v) => 4 + (1 - v / 10) * (h - 8);
-  const d = a.map((e, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(e.pain).toFixed(1)}`).join("");
-  return `<svg class="spark" viewBox="0 0 ${w} ${h}"><path d="${d}" fill="none" stroke="#4C57D6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="${X(a.length - 1)}" cy="${Y(a[a.length - 1].pain)}" r="3" fill="${painColor(a[a.length - 1].pain)}"/></svg>`;
+  const d = a.map((e, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(e.v).toFixed(1)}`).join("");
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}"><path d="${d}" fill="none" stroke="#4C57D6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="${X(a.length - 1)}" cy="${Y(a[a.length - 1].v)}" r="3" fill="${painColor(a[a.length - 1].v)}"/></svg>`;
 }
 
 /* ---------------- app state & render ---------------- */
@@ -252,7 +273,7 @@ function HomeView() {
     const list = entriesOf(c.id); const lastE = sorted(list)[0]; const tr = TREND[trendOf(list)];
     const days = dayDiff(c.start || (lastE && lastE.at) || todayKey(), todayKey());
     return `<button class="case" onclick="openCase('${c.id}')">
-      <div class="pain num" style="background:${lastE ? painColor(lastE.pain) : "var(--soft)"};${lastE ? "" : "color:var(--muted)"}">${lastE && lastE.pain != null ? lastE.pain : "–"}</div>
+      <div class="pain num" style="background:${lastE ? painColor(lvl(lastE)) : "var(--soft)"};${lastE ? "" : "color:var(--muted)"}">${lastE && lvl(lastE) != null ? lvl(lastE) : "–"}</div>
       <div class="mid"><div class="t1">${esc(c.name)}</div>
         <div class="t2">${c.start ? esc(t("since", { d: fmtDate(c.start) })) + " · " : ""}${list.length} ${t("checkins")}</div>
         ${c.status === "resolved" ? `<span class="trend" style="color:var(--ok)">✓ ${t("resolved")}</span>` : `<span class="trend" style="color:${tr[1]}">${tr[2]} ${t(tr[0])}</span>`}</div>
@@ -276,7 +297,7 @@ function HomeView() {
 function entryRow(e) {
   const ph = (e.photos || []).filter((id) => PH[id]).slice(0, 4);
   return `<button class="entry" onclick="openLog('${e.id}')">
-    <div class="dot num" style="background:${painColor(e.pain)}">${e.pain ?? "–"}</div>
+    <div class="dot num" style="background:${painColor(lvl(e))};${isSx(e) ? "border-radius:50%" : ""}">${lvl(e) ?? "–"}</div>
     <div class="mid"><div class="t1">${esc(entryTitle(e))}</div><div class="t2">${esc(entrySub(e))}</div>
       ${ph.length ? `<div class="thumbs">${ph.map((id) => `<img src="${PH[id].data}" alt="">`).join("")}</div>` : ""}</div>
     <div class="when">${esc(fmtDate(e.at))}<br>${e.at.slice(11, 16)}</div></button>`;
@@ -286,7 +307,8 @@ function entryRow(e) {
 function CaseView(id) {
   const c = caseById(id); if (!c) { route = null; return HomeView(); }
   const list = sorted(entriesOf(id));
-  const pains = list.map((e) => e.pain).filter((v) => v != null);
+  const pains = levels(list).map((x) => x.v);
+  const hasPain = list.some((e) => !isSx(e) && e.pain != null), sxp = sxPts(list);
   const tr = TREND[trendOf(list)];
   const fills = heatFills(list);
   const hasBack = Object.keys(fills).some((k) => k.startsWith("b_")), hasFront = Object.keys(fills).some((k) => k.startsWith("f_"));
@@ -300,14 +322,15 @@ function CaseView(id) {
     ${c.status === "resolved" ? ` · <b style="color:var(--ok)">✓ ${t("resolved")}</b>` : ` · <b style="color:${tr[1]}">${tr[2]} ${t(tr[0])}</b>`}</div>
   <button class="btn primary block" onclick="openLog(null,'${id}')">${IC.plus}${t("logBtn")}</button>
   ${list.length ? `
-  <div class="sec"><b>${t("painOverTime")}</b></div>
-  <div class="card">${lineChart(list)}
+  <div class="sec"><b>${t(hasPain ? "painOverTime" : "symptomsOverTime")}</b></div>
+  <div class="card">${hasPain ? lineChart(painPts(list)) : lineChart(sxp, 340, 150, sxName)}
     <div class="stats">
       <div class="stat"><div class="v num">${r1(avg(pains) ?? 0)}</div><div class="l">${t("avg")}</div></div>
       <div class="stat"><div class="v num" style="color:${painColor(Math.min(...pains))}">${pains.length ? Math.min(...pains) : "–"}</div><div class="l">${t("best")}</div></div>
       <div class="stat"><div class="v num" style="color:${painColor(Math.max(...pains))}">${pains.length ? Math.max(...pains) : "–"}</div><div class="l">${t("worst")}</div></div>
       <div class="stat"><div class="v num">${list.length}</div><div class="l">${t("checkins")}</div></div>
     </div></div>
+  ${hasPain && sxp.length ? `<div class="sec"><b>${t("symptomsOverTime")}</b></div><div class="card">${lineChart(sxp, 340, 150, sxName)}</div>` : ""}
   ${Object.keys(fills).length ? `<div class="card" style="display:flex;gap:6px;justify-content:center">${hasFront || !hasBack ? bodySvg("f", fills, "", 150) : ""}${hasBack ? bodySvg("b", fills, "", 150) : ""}</div>` : ""}
   ${where.length ? `<div class="sec"><b>${t("oftenWhere")}</b></div><div class="card">${bars(where, "r")}</div>` : ""}
   ${worse.length ? `<div class="sec"><b>${t("oftenWorse")}</b></div><div class="card">${bars(worse, "w")}</div>` : ""}
@@ -321,7 +344,7 @@ function CaseView(id) {
 }
 function heatFills(list) {
   const m = {};
-  list.forEach((e) => (e.areas || []).forEach((a) => { (m[a] = m[a] || []).push(e.pain ?? 0); }));
+  list.filter((e) => !isSx(e)).forEach((e) => (e.areas || []).forEach((a) => { (m[a] = m[a] || []).push(e.pain ?? 0); }));
   const out = {}; Object.keys(m).forEach((k) => (out[k] = painColor(Math.round(avg(m[k])))));
   return out;
 }
@@ -350,8 +373,17 @@ function BodyView() {
   ${counts.length ? `<div class="sec"><b>${t("oftenWhere")}</b></div><div class="list">${counts.slice(0, 8).map(([id, n]) => {
     const ps = list.filter((e) => (e.areas || []).includes(id)).map((e) => e.pain ?? 0); const a = r1(avg(ps));
     return `<button class="entry" onclick="bodyTap('${id}')"><div class="dot num" style="background:${painColor(Math.round(a))}">${a}</div><div class="mid"><div class="t1">${esc(regionLabel(id))}</div><div class="t2">${t("timesLogged", { n })} · ${t("avgPain", { n: a })}</div></div></button>`;
-  }).join("")}</div>` : ""}`;
+  }).join("")}</div>` : ""}
+  ${sxSummary(list)}`;
 }
+function sxSummary(list) {
+  const m = {}; list.filter(isSx).forEach((e) => Object.entries(e.sx || {}).forEach(([k, v]) => (m[k] = m[k] || []).push(v)));
+  const rows = Object.entries(m).sort((a, b) => b[1].length - a[1].length);
+  if (!rows.length) return "";
+  return `<div class="sec"><b>${t("symptomsTitle")}</b></div><div class="list">${rows.slice(0, 10).map(([k, vs]) => { const a = r1(avg(vs));
+    return `<button class="entry" onclick="sxTap('${k}')"><div class="dot num" style="background:${painColor(Math.round(a))};border-radius:50%">${a}</div><div class="mid"><div class="t1">${esc(L("x", k))}</div><div class="t2">${t("timesLogged", { n: vs.length })}</div></div></button>`; }).join("")}</div>`;
+}
+function sxTap(k) { sheet = { kind: "list", title: L("x", k), list: sorted(S.entries.filter((e) => isSx(e) && e.sx && e.sx[k] != null)), addSx: k }; renderSheet(); }
 function bodyTap(id) {
   const list = sorted(S.entries.filter((e) => (e.areas || []).includes(id)));
   if (!list.length) { if (REGIONS[id]) openLog(null, null, [id]); return; }
@@ -388,7 +420,8 @@ function ReportView() {
     <label style="display:flex;gap:10px;align-items:center;font-weight:650;margin-bottom:12px"><input type="checkbox" style="width:22px;height:22px;accent-color:var(--accent)" ${rep.photos ? "checked" : ""} onchange="rep.photos=this.checked">${t("includePhotos")}</label>
     <button class="btn block" onclick="openDoctor()">${t("openDoctor")}</button>
   </div>
-  <div class="card">${lineChart(list)}</div>`}`;
+  ${painPts(list).length ? `<div class="sec"><b>${t("painOverTime")}</b></div><div class="card">${lineChart(painPts(list, true), 340, 150, caseName)}</div>` : ""}
+  ${sxPts(list).length ? `<div class="sec"><b>${t("symptomsOverTime")}</b></div><div class="card">${lineChart(sxPts(list), 340, 150, sxName)}</div>` : ""}`}`;
 }
 function aboutMeText() {
   const m = S.me || {}; const bits = [];
@@ -398,7 +431,7 @@ function aboutMeText() {
   return bits.join(" · ");
 }
 function entryLine(e) {
-  const parts = [`${e.at.replace("T", " ")}`, `${t("aiPain")} ${e.pain ?? "-"}/10`];
+  const parts = [`${e.at.replace("T", " ")}`, isSx(e) ? `${t("aiSymptoms")} (0-10): ${sxText(e, true)}` : `${t("aiPain")} ${e.pain ?? "-"}/10`];
   if (rep.caseId === "all" && e.caseId && caseById(e.caseId)) parts.push(caseById(e.caseId).name);
   if (e.areas && e.areas.length) parts.push(`${t("aiWhere")}: ${e.areas.map(regionLabel).join(", ")}`);
   if (e.organs && e.organs.length) parts.push(e.organs.map((o) => L("o", o)).join(", "));
@@ -438,13 +471,14 @@ async function copyAi() {
 function openDoctor() {
   const list = reportEntries();
   const cases = rep.caseId === "all" ? S.cases.filter((c) => list.some((e) => e.caseId === c.id)) : [caseById(rep.caseId)].filter(Boolean);
-  const pains = list.map((e) => e.pain).filter((v) => v != null);
+  const pains = list.filter((e) => !isSx(e) && e.pain != null).map((e) => e.pain);
   const fills = heatFills(list);
   const hasBack = Object.keys(fills).some((k) => k.startsWith("b_"));
   const photos = rep.photos ? list.flatMap((e) => (e.photos || []).filter((id) => PH[id]).map((id) => ({ id, at: e.at }))) : [];
   const me = aboutMeText();
   const row = (e) => {
     const det = [];
+    if (isSx(e)) det.push(sxText(e, true));
     if (e.areas && e.areas.length) det.push(e.areas.map(regionLabel).join(", "));
     if (e.organs && e.organs.length) det.push(e.organs.map((o) => L("o", o)).join(", "));
     if (e.q && e.q.length) det.push(e.q.map((x) => L("q", x)).join(", "));
@@ -456,7 +490,7 @@ function openDoctor() {
     const imp = [["impactAct", e.act], ["impactSleep", e.sleep], ["impactMood", e.mood]].filter((x) => x[1] != null);
     if (imp.length) det.push(imp.map(([k, v]) => `${t(k)} ${v}/10`).join(", "));
     if (e.note) det.push(`“${e.note}”`);
-    return `<tr><td style="white-space:nowrap">${esc(e.at.replace("T", " "))}</td><td><span class="pp" style="background:${painColor(e.pain)}">${e.pain ?? "–"}</span></td><td>${rep.caseId === "all" && e.caseId && caseById(e.caseId) ? `<b>${esc(caseById(e.caseId).name)}</b><br>` : ""}${esc(det.join(" · "))}</td></tr>`;
+    return `<tr><td style="white-space:nowrap">${esc(e.at.replace("T", " "))}</td><td><span class="pp" style="background:${painColor(lvl(e))};${isSx(e) ? "border-radius:50%" : ""}">${lvl(e) ?? "–"}</span></td><td>${rep.caseId === "all" && e.caseId && caseById(e.caseId) ? `<b>${esc(caseById(e.caseId).name)}</b><br>` : ""}${esc(det.join(" · "))}</td></tr>`;
   };
   $("#doc").innerHTML = `
   <div class="bar"><button onclick="closeDoctor()">${t("close")}</button><button class="p" onclick="window.print()">${t("print")}</button></div>
@@ -466,13 +500,15 @@ function openDoctor() {
       ${logo(34)}</div>
     <h2>${t("docOverview")}</h2>
     ${cases.map((c) => `<p style="margin:4px 0"><b>${esc(c.name)}</b>${c.start ? ` · ${esc(t("since", { d: c.start }))}` : ""}${c.cause ? ` · ${esc(c.cause)}` : ""} · ${c.status === "resolved" ? t("resolved") : t(TREND[trendOf(entriesOf(c.id))][0])}</p>`).join("")}
-    <p style="margin:6px 0">${t("avg")}: <b>${r1(avg(pains) ?? 0)}</b> · ${t("best")}: <b>${pains.length ? Math.min(...pains) : "–"}</b> · ${t("worst")}: <b>${pains.length ? Math.max(...pains) : "–"}</b> · ${t("first")}: <b>${list[0].pain ?? "–"}</b> · ${t("latest")}: <b>${list[list.length - 1].pain ?? "–"}</b></p>
+    ${pains.length ? `<p style="margin:6px 0">${t("kindPain")}: ${t("avg")} <b>${r1(avg(pains))}</b> · ${t("best")} <b>${Math.min(...pains)}</b> · ${t("worst")} <b>${Math.max(...pains)}</b> · ${t("first")} <b>${pains[0]}</b> · ${t("latest")} <b>${pains[pains.length - 1]}</b></p>` : ""}
+    ${sxPts(list).length ? `<p style="margin:6px 0">${t("symptomsTitle")}: ${esc(Object.entries(sxPts(list).reduce((m, q) => ((m[q.g] = m[q.g] || []).push(q.v), m), {})).sort((a, b) => b[1].length - a[1].length).map(([k, vs]) => `${L("x", k)} (${vs.length}×, ${t("avg").toLowerCase()} ${r1(avg(vs))})`).join(", "))}</p>` : ""}
     <div class="grid" style="margin-top:12px">
       <div style="display:flex;gap:4px">${bodySvg("f", fills, "", 100)}${hasBack ? bodySvg("b", fills, "", 100) : ""}</div>
-      <div style="color:#111">${lineChart(list, 520, 200)}</div>
+      <div style="color:#111">${painPts(list).length ? lineChart(painPts(list, true), 520, 200, caseName) : ""}
+        ${sxPts(list).length ? `<div style="margin-top:14px"><b>${t("symptomsOverTime")}</b>${lineChart(sxPts(list), 520, 200, sxName)}</div>` : ""}</div>
     </div>
     <h2>${t("docEntries")}</h2>
-    <table><thead><tr><th>${t("docDate")}</th><th>${t("docPain")}</th><th>${t("docDetails")}</th></tr></thead><tbody>${list.slice().reverse().map(row).join("")}</tbody></table>
+    <table><thead><tr><th>${t("docDate")}</th><th>${t("docLevel")}</th><th>${t("docDetails")}</th></tr></thead><tbody>${list.slice().reverse().map(row).join("")}</tbody></table>
     ${photos.length ? `<h2>${t("photos")}</h2><div class="imgs">${photos.map((p) => `<figure><img src="${PH[p.id].data}" alt=""><figcaption>${esc(p.at.replace("T", " "))}</figcaption></figure>`).join("")}</div>` : ""}
     <p class="meta" style="margin-top:26px">${esc(t("docGenerated", { d: fmtDate(todayKey()) }))} · ${t("docNoDx")}</p>
   </div>`;
@@ -528,12 +564,30 @@ function FlagsView() {
   <div class="top"><button class="chip" onclick="back()">‹ ${t("close")}</button></div>
   <h1 style="font-size:28px;font-weight:800;letter-spacing:-.6px;margin:6px 2px 6px">${t("flagsTitle")}</h1>
   <p class="sub">${t("flagsIntro")}</p>
-  <div class="card flags"><h3 style="margin-top:0;color:var(--bad)">${t("flagsEmergency")}</h3>${li(["fe1", "fe2", "fe3", "fe4", "fe5", "fe6", "fe7", "fe8"], "var(--bad)")}</div>
-  <div class="card flags"><h3 style="margin-top:0;color:var(--warn)">${t("flagsUrgent")}</h3>${li(["fu1", "fu2", "fu3", "fu4", "fu5", "fu6"], "var(--warn)")}</div>
+  <div class="card flags"><h3 style="margin-top:0;color:var(--bad)">${t("flagsEmergency")}</h3>${li(["fe1", "fe10", "fe9", "fe2", "fe3", "fe4", "fe11", "fe12", "fe13", "fe5", "fe6", "fe7", "fe8"], "var(--bad)")}</div>
+  <div class="card flags"><h3 style="margin-top:0;color:var(--warn)">${t("flagsUrgent")}</h3>${li(["fu1", "fu2", "fu3", "fu4", "fu5", "fu6", "fu7", "fu8"], "var(--warn)")}</div>
+  <div class="card flags"><h3 style="margin-top:0;color:var(--accent)">${t("flagsGP")}</h3>${li(["fg1", "fg2", "fg3"], "var(--accent)")}</div>
   <div class="card"><b>${t("flagsNumbers")}</b></div>
   <p class="sub" style="font-size:12.5px">${t("flagsSource")} <a href="https://www.nhs.uk/nhs-services/urgent-and-emergency-care-services/" target="_blank" rel="noopener" style="color:var(--accent)">nhs.uk ↗</a></p>`;
 }
 function flagCheck(e) {
+  if (isSx(e)) {
+    const x = e.sx || {}, has = (k) => x[k] != null;
+    if (has("blood") || has("fainted") || has("speech") || has("weak")) return true;
+    if (has("palpitations") && (has("breathless") || has("faint"))) return true;
+    if ((has("dizzy") || has("vertigo")) && has("blurred")) return true;
+    if ((x.breathless ?? 0) >= 7) return true;
+    if (has("vertigo") && (has("vomiting") || has("fever") || (x.headache ?? 0) >= 7)) return true;
+    // diarrhoea or vomiting logged on 3 or more different days in the last 4 days
+    const since = new Date(); since.setDate(since.getDate() - 3);
+    const sk = `${since.getFullYear()}-${pad(since.getMonth() + 1)}-${pad(since.getDate())}`;
+    for (const k of ["diarrhea", "vomiting"]) {
+      if (!has(k)) continue;
+      const days = new Set(S.entries.filter((y) => isSx(y) && y.sx && y.sx[k] != null && y.at.slice(0, 10) >= sk).map((y) => y.at.slice(0, 10)));
+      if (days.size >= 3) return true;
+    }
+    return false;
+  }
   const a = e.areas || [], s = e.s || [], q = e.q || [], o = e.organs || [];
   if ((e.pain ?? 0) >= 9) return true;
   if (s.includes("fever")) return true;
@@ -555,8 +609,9 @@ function openLog(id, caseId, areas) {
     if (!cid) { const act = S.cases.filter((c) => c.status !== "resolved"); if (act.length === 1) cid = act[0].id; }
     const lastOfCase = cid ? sorted(entriesOf(cid))[0] : null;
     const pre = areas || (lastOfCase ? (lastOfCase.areas || []).slice() : []);
+    const startKind = lastOfCase && isSx(lastOfCase) ? "symptom" : "pain";
     sheet = { kind: "log", edit: false, view: pre.some((a) => a.startsWith("b_")) && !pre.some((a) => a.startsWith("f_")) ? "b" : "f", more: false,
-      d: { id: uid(), caseId: cid, at: nowLocal(), pain: null, areas: pre, organs: lastOfCase ? (lastOfCase.organs || []).slice() : [], q: [], s: [], timing: "", worse: [], better: [], meds: "", act: null, sleep: null, mood: null, photos: [], note: "" } };
+      d: { id: uid(), caseId: cid, at: nowLocal(), kind: startKind, sx: {}, pain: null, areas: pre, organs: lastOfCase ? (lastOfCase.organs || []).slice() : [], q: [], s: [], timing: "", worse: [], better: [], meds: "", act: null, sleep: null, mood: null, photos: [], note: "" } };
   }
   renderSheet();
 }
@@ -565,10 +620,18 @@ const chipRow = (group, field, opts) => `<div class="chips">${Object.keys(I18N.e
   `<button class="chip ${(sheet.d[field] || []).includes(k) ? "on" : ""}" onclick="tog('${field}','${k}')">${esc(L(group, k))}</button>`).join("")}</div>`;
 function tog(field, k) { const a = sheet.d[field] = sheet.d[field] || []; const i = a.indexOf(k); i >= 0 ? a.splice(i, 1) : a.push(k); renderSheet(); }
 function setPain(v) { sheet.d.pain = v; renderSheet(); }
+function setKind(k) { if (sheet.edit) return; sheet.d.kind = k; renderSheet(); }
+function togSx(k) { const x = sheet.d.sx = sheet.d.sx || {}; if (x[k] != null) delete x[k]; else x[k] = 5; renderSheet(); }
+function setSx(k, el) { sheet.d.sx[k] = Number(el.value); const o = el.parentNode.querySelector("output"); o.textContent = el.value; o.style.background = painColor(Number(el.value)); }
+const canSave = (d) => (isSx(d) ? Object.keys(d.sx || {}).length > 0 : d.pain != null);
 function setTiming(k) { sheet.d.timing = sheet.d.timing === k ? "" : k; renderSheet(); }
 function setCase(id) {
   const d = sheet.d; d.caseId = id === "none" ? null : id;
   // new check-in: reuse where it hurt last time for this case, so logging takes one tap less
+  if (!sheet.edit && d.caseId && d.pain == null && !Object.keys(d.sx || {}).length) {
+    const last = sorted(entriesOf(d.caseId))[0];
+    if (last) d.kind = isSx(last) ? "symptom" : "pain";
+  }
   if (!sheet.edit && d.caseId && !(d.areas || []).length && !(d.organs || []).length) {
     const last = sorted(entriesOf(d.caseId))[0];
     if (last) {
@@ -596,6 +659,8 @@ function logSheetHtml() {
       <button class="chip ${!d.caseId ? "on" : ""}" onclick="setCase('none')">${t("general")}</button>
       <button class="chip add" onclick="openCaseSheet(null,true)">+ ${t("newCase")}</button></div></div>
 
+  ${sheet.edit ? "" : `<div class="seg" style="margin-top:14px">${[["pain", "kindPain"], ["symptom", "kindSymptom"]].map(([k, l]) => `<button class="${(d.kind || "pain") === k ? "on" : ""}" onclick="setKind('${k}')">${t(l)}</button>`).join("")}</div>`}
+  ${isSx(d) ? sxBlock(d) : `
   <div class="field"><div class="fl">${t("painNow")}</div>
     <div class="painbox">
       <div class="painval"><span class="n num" style="color:${d.pain != null ? painColor(d.pain) : "var(--muted)"}">${d.pain ?? "–"}</span><span class="l">${painLabel(d.pain)}</span></div>
@@ -611,7 +676,7 @@ function logSheetHtml() {
       <details class="more" ${(d.organs || []).length ? "open" : ""}><summary>+ ${t("inside")}</summary>${chipRow("o", "organs")}</details>
     </div></div>
 
-  <div class="field"><div class="fl">${t("feelsLike")}</div>${chipRow("q", "q")}</div>
+  <div class="field"><div class="fl">${t("feelsLike")}</div>${chipRow("q", "q")}</div>`}
 
   <div class="field"><div class="fl">${t("photos")}<small>${t("photoHint")}</small></div>
     <div class="photos">${(d.photos || []).filter((id) => PH[id]).map((id) => `<div class="photo"><img src="${PH[id].data}" alt="" onclick="viewPhoto('${id}')"><button aria-label="${t("delete")}" onclick="removePhoto('${id}')">✕</button></div>`).join("")}
@@ -622,7 +687,7 @@ function logSheetHtml() {
 
   <button class="btn block" onclick="toggleMore()" style="background:var(--accent-soft);color:var(--accent)">${sheet.more ? "− " + t("less") : "+ " + t("more")}</button>
   ${sheet.more ? `
-  <div class="field"><div class="fl">${t("symptoms")}</div>${chipRow("s", "s")}</div>
+  ${isSx(d) ? "" : `<div class="field"><div class="fl">${t("symptoms")}</div>${chipRow("s", "s")}</div>`}
   <div class="field"><div class="fl">${t("timing")}</div><div class="chips">${Object.keys(I18N.en.t).map((k) => `<button class="chip ${d.timing === k ? "on" : ""}" onclick="setTiming('${k}')">${esc(L("t", k))}</button>`).join("")}</div></div>
   <div class="field"><div class="fl">${t("worseWith")}</div>${chipRow("w", "worse")}</div>
   <div class="field"><div class="fl">${t("betterWith")}</div>${chipRow("b", "better")}</div>
@@ -632,12 +697,21 @@ function logSheetHtml() {
   <div class="field"><div class="fl">${t("when")}</div><input type="datetime-local" value="${esc(d.at)}" onchange="sheet.d.at=this.value||sheet.d.at"></div>` : ""}
 
   <div class="savebar">
-    <button class="btn primary block" style="height:56px;font-size:17px" ${d.pain == null ? "disabled" : ""} onclick="saveLog()">${t(sheet.edit ? "saveChanges" : "save")}</button>
+    <button class="btn primary block" style="height:56px;font-size:17px" ${canSave(d) ? "" : "disabled"} onclick="saveLog()">${t(sheet.edit ? "saveChanges" : "save")}</button>
     ${sheet.edit ? `<button class="btn block" style="margin-top:8px;color:var(--bad);background:transparent" onclick="deleteEntry('${d.id}')">${t("delete")}</button>` : ""}
   </div>`;
 }
+function sxBlock(d) {
+  const x = d.sx || {}; const chosen = Object.keys(x);
+  return `<div class="field"><div class="fl">${t("whatNotice")}<small>${t("whatNoticeSub")}</small></div>
+    ${chosen.length ? `<div class="card" style="padding:6px 14px">${chosen.map((k) => `<div class="slider"><span style="width:44%">${esc(L("x", k))}</span><input type="range" min="0" max="10" step="1" value="${x[k]}" oninput="setSx('${k}',this)" aria-label="${esc(L("x", k))}"><output class="num" style="display:inline-block;flex:none;background:${painColor(x[k])};color:#fff;border-radius:8px;width:32px;text-align:center;padding:4px 0">${x[k]}</output><button class="chip" style="min-height:30px;padding:2px 9px" aria-label="${t("delete")}" onclick="togSx('${k}')">✕</button></div>`).join("")}</div>` : ""}
+    ${Object.entries(SXG).map(([g, ks]) => `<div style="font-size:13px;font-weight:700;color:var(--muted);margin:12px 2px 6px">${esc(L("xg", g))}</div>
+      <div class="chips">${ks.map((k) => `<button class="chip ${x[k] != null ? "on" : ""}" onclick="togSx('${k}')">${esc(L("x", k))}</button>`).join("")}</div>`).join("")}
+  </div>`;
+}
 async function saveLog() {
-  const d = sheet.d; if (d.pain == null) return;
+  const d = sheet.d; if (!canSave(d)) return;
+  if (isSx(d)) { d.pain = null; d.q = []; d.s = []; } else { delete d.kind; delete d.sx; }
   d.note = (d.note || "").trim(); d.meds = (d.meds || "").trim();
   const i = S.entries.findIndex((e) => e.id === d.id);
   if (i >= 0) S.entries[i] = d; else S.entries.push(d);
@@ -729,7 +803,7 @@ function renderSheet() {
   else if (sheet.kind === "case") inner = caseSheetHtml();
   else if (sheet.kind === "list") inner = `<div class="shead"><b>${esc(sheet.title)}</b><button onclick="closeSheet()">${t("close")}</button></div>
       <div class="list">${sheet.list.map(entryRow).join("")}</div>
-      <button class="btn primary block" style="margin-top:14px" onclick="openLog(null,null,['${sheet.addArea}'])">${IC.plus}${t("logBtn")}</button>`;
+      ${sheet.addArea ? `<button class="btn primary block" style="margin-top:14px" onclick="openLog(null,null,['${sheet.addArea}'])">${IC.plus}${t("logBtn")}</button>` : ""}`;
   else if (sheet.kind === "flag") inner = `<div class="shead"><b>${t("flagsTitle")}</b><button onclick="closeSheet()">${t("close")}</button></div>
       <div class="flagbanner" style="margin-top:0">${t("flagAlert")}<br><button onclick="openFlags()">${t("flagOpen")}</button></div>
       <p class="sub" style="margin-top:12px">${t("flagsNumbers")}</p>`;
@@ -737,7 +811,8 @@ function renderSheet() {
       <textarea style="min-height:50vh;font-size:13px" readonly onclick="this.select()">${esc(sheet.text)}</textarea>`;
   else if (sheet.kind === "photo") inner = `<div class="shead"><b>${t("photos")}</b><button onclick="sheet=sheet.prev;renderSheet()">${t("close")}</button></div>
       <img src="${PH[sheet.id] ? PH[sheet.id].data : ""}" alt="" style="width:100%;border-radius:16px;display:block">`;
-  root.innerHTML = `<div class="sheetwrap" onclick="if(event.target===this)${sheet.kind === "photo" ? "sheet=sheet.prev;renderSheet()" : "closeSheet()"}"><div class="sheet ${full ? "full" : ""}" data-k="${sheet.kind}" role="dialog" aria-modal="true"><div class="grab"></div>${inner}</div></div>`;
+  const still = same ? "still" : ""; // re-render of an open sheet: no open animation, so taps do not flicker
+  root.innerHTML = `<div class="sheetwrap ${still}" onclick="if(event.target===this)${sheet.kind === "photo" ? "sheet=sheet.prev;renderSheet()" : "closeSheet()"}"><div class="sheet ${full ? "full" : ""} ${still}" data-k="${sheet.kind}" role="dialog" aria-modal="true"><div class="grab"></div>${inner}</div></div>`;
   if (same) root.querySelector(".sheet").scrollTop = st;
   document.body.style.overflow = "hidden";
 }
@@ -777,11 +852,11 @@ $("#importIn").addEventListener("change", async (ev) => {
 });
 function exportCsv() {
   const q = (s) => `"${String(s ?? "").replace(/"/g, '""')}"`;
-  const head = ["date", "time", "tracking", "pain", "areas", "inside", "feels", "symptoms", "timing", "worse", "better", "treatment", "activities", "sleep", "mood", "note", "photos"];
+  const head = ["date", "time", "tracking", "pain", "areas", "inside", "feels", "symptoms", "timing", "worse", "better", "treatment", "activities", "sleep", "mood", "note", "photos", "type", "symptoms_0_10"];
   const rows = sorted(S.entries).reverse().map((e) => [e.at.slice(0, 10), e.at.slice(11, 16), q(e.caseId && caseById(e.caseId) ? caseById(e.caseId).name : t("general")), e.pain ?? "",
     q((e.areas || []).map(regionLabel).join(", ")), q((e.organs || []).map((o) => L("o", o)).join(", ")), q((e.q || []).map((x) => L("q", x)).join(", ")),
     q((e.s || []).map((x) => L("s", x)).join(", ")), q(e.timing ? L("t", e.timing) : ""), q((e.worse || []).map((x) => L("w", x)).join(", ")),
-    q((e.better || []).map((x) => L("b", x)).join(", ")), q(e.meds), e.act ?? "", e.sleep ?? "", e.mood ?? "", q(e.note), (e.photos || []).length].join(";"));
+    q((e.better || []).map((x) => L("b", x)).join(", ")), q(e.meds), e.act ?? "", e.sleep ?? "", e.mood ?? "", q(e.note), (e.photos || []).length, isSx(e) ? "symptom" : "pain", q(isSx(e) ? sxText(e, true) : "")].join(";"));
   download(`mend-${todayKey()}.csv`, new Blob(["﻿" + [head.join(";")].concat(rows).join("\n")], { type: "text/csv;charset=utf-8" }));
 }
 
